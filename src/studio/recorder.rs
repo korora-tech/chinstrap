@@ -20,7 +20,13 @@ use super::stamp::{self, Counters, SizeSlot, UNSET};
 use super::types::{GpuConvert, VideoEncoder};
 
 /// Caps accepted right after a pipewiresrc (D7): DMA-BUF with modifiers, or plain raw.
-pub const SOURCE_CAPS: &str = "video/x-raw(memory:DMABuf),format=DMA_DRM; video/x-raw";
+///
+/// pipewiresrc leaves PAR out of its caps and fixates whatever its peer allows. Behind
+/// vapostproc that is the range [1/MAX, MAX/1], fixated to 1/MAX, whose display ratio
+/// overflows vapostproc's size fixation ("integer overflow"). Screen casts are square pixels,
+/// so pin them.
+pub const SOURCE_CAPS: &str = "video/x-raw(memory:DMABuf),format=DMA_DRM,pixel-aspect-ratio=1/1; \
+     video/x-raw,pixel-aspect-ratio=1/1";
 /// Default test pattern size; `CHINSTRAP_TEST_SIZE=WxH` overrides it.
 pub const TEST_SIZE: (i32, i32) = (1280, 720);
 pub const TEST_RESIZE_CAPS: &str = "video/x-raw,width=1000,height=700,framerate=30/1";
@@ -131,7 +137,10 @@ pub fn portal_source_caps(cap: Option<i32>) -> String {
         None => SOURCE_CAPS.to_string(),
         Some(c) => {
             let f = max_rate_field(c);
-            format!("video/x-raw(memory:DMABuf),format=DMA_DRM,{f}; video/x-raw,{f}")
+            format!(
+                "video/x-raw(memory:DMABuf),format=DMA_DRM,{f},pixel-aspect-ratio=1/1; \
+                 video/x-raw,{f},pixel-aspect-ratio=1/1"
+            )
         }
     }
 }
@@ -1366,6 +1375,18 @@ mod tests {
         let (n, d) = source_facts(&fixed).max_rate.unwrap();
         assert!((n as f64 / d as f64 - 59.94).abs() < 1e-9, "{n}/{d}");
         assert_eq!(portal_source_caps(None), SOURCE_CAPS);
+        // Every structure pins square pixels so vapostproc never sees PAR 1/MAX.
+        for c in [SOURCE_CAPS.to_string(), portal_source_caps(Some(60))] {
+            let caps = gst::Caps::from_str(&c).expect("caps parse");
+            assert_eq!(caps.size(), 2, "{c}");
+            for s in caps.iter() {
+                assert_eq!(
+                    s.get::<gst::Fraction>("pixel-aspect-ratio").ok(),
+                    Some(gst::Fraction::new(1, 1)),
+                    "{c}"
+                );
+            }
+        }
     }
 
     #[test]
