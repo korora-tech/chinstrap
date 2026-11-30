@@ -61,17 +61,24 @@ impl CameraMode {
         if self.fps_n > 0 {
             geometry.push_str(&format!(",framerate={}/{}", self.fps_n, self.fps_d));
         }
+        // pipewiresrc leaves PAR out of its caps and fixates whatever its peer allows. Behind
+        // vapostproc that is the range [1/MAX, MAX/1], fixated to 1/MAX, whose display ratio
+        // overflows vapostproc's size fixation ("integer overflow"). Cameras deliver square
+        // pixels, so pin them for the raw paths (jpegdec sets its own PAR).
+        let raw_geometry = format!("{geometry},pixel-aspect-ratio=1/1");
         match self.path {
             CameraPath::Raw => match &self.format {
-                Some(f) => format!("video/x-raw,format={f},{geometry}"),
-                None => format!("video/x-raw,{geometry}"),
+                Some(f) => format!("video/x-raw,format={f},{raw_geometry}"),
+                None => format!("video/x-raw,{raw_geometry}"),
             },
             CameraPath::Jpeg => format!("image/jpeg,{geometry}"),
             CameraPath::DmaBuf => match &self.format {
                 Some(f) => {
-                    format!("video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format={f},{geometry}")
+                    format!(
+                        "video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format={f},{raw_geometry}"
+                    )
                 }
-                None => format!("video/x-raw(memory:DMABuf),format=DMA_DRM,{geometry}"),
+                None => format!("video/x-raw(memory:DMABuf),format=DMA_DRM,{raw_geometry}"),
             },
         }
     }
@@ -622,7 +629,7 @@ mod tests {
         assert_eq!(m.output_size(), (3840, 2160));
         assert_eq!(
             m.source_caps(),
-            "video/x-raw,format=NV12,width=3840,height=2160,framerate=25/1"
+            "video/x-raw,format=NV12,width=3840,height=2160,framerate=25/1,pixel-aspect-ratio=1/1"
         );
         assert_eq!(m.label(), "3840×2160 @25 · NV12");
         // The source capsfilter admits exactly the advertised raw structure.
@@ -659,7 +666,7 @@ mod tests {
         assert_eq!(m.path, CameraPath::DmaBuf);
         assert_eq!(
             m.source_caps(),
-            "video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=NV12,width=3840,height=2160,framerate=25/1"
+            "video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=NV12,width=3840,height=2160,framerate=25/1,pixel-aspect-ratio=1/1"
         );
         assert!(matches!(
             classify_camera(&c, false),
