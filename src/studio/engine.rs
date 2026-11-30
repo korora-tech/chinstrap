@@ -4814,7 +4814,7 @@ mod tests {
             dl_opts: super::super::transcribe::model::DlOpts::default(),
             url_for: Arc::new(|_| String::new()),
         };
-        let devices = Devices::start();
+        let devices = Devices::unstarted();
         let engine = Engine {
             tx,
             events,

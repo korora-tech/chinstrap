@@ -418,6 +418,9 @@ impl Entry {
 
 pub struct Devices {
     monitor: gst::DeviceMonitor,
+    /// Whether `monitor.start()` succeeded. GStreamer aborts if a monitor whose start failed
+    /// (no PulseAudio/PipeWire, e.g. in a build sandbox) is stopped, so `stop` checks this.
+    started: bool,
     bus: gst::Bus,
     ids: HashMap<String, DeviceId>,
     next_id: u32,
@@ -439,15 +442,24 @@ impl Devices {
     /// Creates and starts the monitor (Video/Source + Audio/Source). Blocks briefly while the
     /// providers probe; called on the engine thread before the first Snapshot.
     pub fn start() -> Self {
+        let mut devices = Self::unstarted();
+        match devices.monitor.start() {
+            Ok(()) => devices.started = true,
+            Err(e) => eprintln!("chinstrap: device monitor failed to start: {e}"),
+        }
+        devices
+    }
+
+    /// A monitor that never probes the system, so it lists no devices. Used by tests, which
+    /// must not depend on the host's audio/video daemons.
+    pub fn unstarted() -> Self {
         let monitor = gst::DeviceMonitor::new();
         monitor.add_filter(Some("Video/Source"), None);
         monitor.add_filter(Some("Audio/Source"), None);
-        if let Err(e) = monitor.start() {
-            eprintln!("chinstrap: device monitor failed to start: {e}");
-        }
         let bus = monitor.bus();
         Self {
             monitor,
+            started: false,
             bus,
             ids: HashMap::new(),
             next_id: 1,
@@ -461,8 +473,10 @@ impl Devices {
         self.jpeg_ok = ok;
     }
 
-    pub fn stop(&self) {
-        self.monitor.stop();
+    pub fn stop(&mut self) {
+        if std::mem::take(&mut self.started) {
+            self.monitor.stop();
+        }
     }
 
     fn id_for(&mut self, key: String) -> DeviceId {
