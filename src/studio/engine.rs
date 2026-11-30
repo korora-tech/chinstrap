@@ -1414,6 +1414,7 @@ impl Engine {
             | EngineCommand::RemoveSource(_)
             | EngineCommand::SetOutputRoot(_)
             | EngineCommand::NewVideo { .. }
+            | EngineCommand::OpenVideo { .. }
             | EngineCommand::RecoverSession { .. }
             | EngineCommand::SetFrameRateMode { .. }
             | EngineCommand::SelectCameraMode(_)
@@ -1588,6 +1589,7 @@ impl Engine {
                     }
                 }
             },
+            EngineCommand::OpenVideo { dir } => self.open_video(dir),
             EngineCommand::RecoverSession { name } => self.start_recovery(name),
             EngineCommand::ShowSessionFolder { name } => self.show_session_folder(name),
             EngineCommand::DismissRecovery { name } => self.dismiss_recovery(name),
@@ -1969,6 +1971,44 @@ impl Engine {
         self.write_manifest();
         self.set_current_video(&name);
         Ok(())
+    }
+
+    /// Switches to the existing video in `dir`. If it cannot be reopened, the video that was open
+    /// before stays open.
+    fn open_video(&mut self, dir: &Path) {
+        let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if self.session.as_ref().is_some_and(|s| s.dir == dir) {
+            return;
+        }
+        if !dir.join(session::MANIFEST_NAME).is_file() {
+            self.notice(
+                Severity::Error,
+                None,
+                format!(
+                    "{} is not a Chinstrap video: it has no {}",
+                    dir.display(),
+                    session::MANIFEST_NAME
+                ),
+            );
+            return;
+        }
+        let previous = self.session.as_ref().map(|s| s.dir.clone());
+        self.close_session();
+        if let Err(e) = self.reopen_session(&dir) {
+            self.notice(Severity::Error, None, e);
+            if let Some(previous) = previous
+                && let Err(e) = self.reopen_session(&previous)
+            {
+                self.notice(Severity::Error, None, e);
+            }
+            return;
+        }
+        // `.chinstrap-current` only names a directory directly under the output root.
+        if dir.parent() == Some(self.output_root.as_path())
+            && let Some(name) = dir.file_name()
+        {
+            self.set_current_video(&name.to_string_lossy());
+        }
     }
 
     /// Reopens an existing video so new segments continue after the ones its manifest lists.
@@ -5065,6 +5105,47 @@ mod tests {
         });
         assert!(engine.reopen_session(&dir).is_err());
         assert!(engine.session.is_none());
+
+        engine.devices.stop();
+        drop(engine);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn open_video_switches_to_an_older_video_and_makes_it_current() {
+        let root = storage_test_root("open-video");
+        let (mut engine, _) = storage_test_engine(&root, false);
+        engine.pipes.clear();
+        engine.phase = Phase::Idle;
+        engine.close_session();
+
+        engine.create_session("Older").unwrap();
+        let older = root.join("Older");
+        engine.create_session("Newer").unwrap();
+        let newer = root.join("Newer");
+        assert_eq!(session::read_current_video(&root), Some(newer.clone()));
+
+        engine.open_video(&older);
+        assert_eq!(engine.session.as_ref().unwrap().dir, older);
+        assert_eq!(session::read_current_video(&root), Some(older.clone()));
+
+        // A folder without a manifest is refused and the open video stays open.
+        let plain = root.join("not-a-video");
+        std::fs::create_dir(&plain).unwrap();
+        engine.open_video(&plain);
+        assert_eq!(engine.session.as_ref().unwrap().dir, older);
+
+        // A video that cannot be reopened leaves the previous one open.
+        engine.recoveries.push(RecoveryCandidate {
+            name: "Newer".into(),
+            dir: newer.clone(),
+            segments: vec![1],
+            recovering: false,
+            error: None,
+        });
+        engine.open_video(&newer);
+        assert_eq!(engine.session.as_ref().unwrap().dir, older);
+        assert_eq!(session::read_current_video(&root), Some(older));
 
         engine.devices.stop();
         drop(engine);

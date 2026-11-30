@@ -393,6 +393,10 @@ pub enum EngineCommand {
     /// Idle only. Closes the open session and opens `<output_root>/<name>` (sanitized,
     /// suffixed on collision), which later launches reopen until the next NewVideo.
     NewVideo { name: String },
+    /// Idle only. Closes the open session and reopens the existing video in `dir` (it must hold a
+    /// manifest), so Record adds segments after its last one. A video directly under the output
+    /// root also becomes the one later launches reopen.
+    OpenVideo { dir: PathBuf },
     RecoverSession { name: String },
     ShowSessionFolder { name: String },
     DismissRecovery { name: String },

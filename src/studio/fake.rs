@@ -542,6 +542,7 @@ impl FakeEngine {
             | EngineCommand::RemoveSource(_)
             | EngineCommand::SetOutputRoot(_)
             | EngineCommand::NewVideo { .. }
+            | EngineCommand::OpenVideo { .. }
             | EngineCommand::SetFrameRateMode { .. }
             | EngineCommand::SelectCameraMode(_)
                 if busy =>
@@ -712,6 +713,17 @@ impl FakeEngine {
                     self.open_session(name);
                     self.snapshot();
                 }
+            },
+            EngineCommand::OpenVideo { dir } => match dir.file_name() {
+                Some(name) => {
+                    self.open_session(name.to_string_lossy().into_owned());
+                    if let Some(session) = self.session.as_mut() {
+                        session.dir = dir.clone();
+                        session.manifest = dir.join("session.json");
+                    }
+                    self.snapshot();
+                }
+                None => self.reject(&cmd, "not a video folder"),
             },
             EngineCommand::Record => self.record(&cmd),
             EngineCommand::Stop => self.stop(&cmd),

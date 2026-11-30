@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, ClickEvent, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
-    RenderImage, ScrollHandle, SharedString, Stateful, Task, Window, div, prelude::*, px, rgb,
+    PathPromptOptions, RenderImage, ScrollHandle, SharedString, Stateful, Task, Window, div,
+    prelude::*, px, rgb,
 };
 use smallvec::SmallVec;
 
@@ -369,10 +370,48 @@ impl StudioView {
         match ks.key.as_str() {
             "enter" | "escape" => self.continue_video(window, cx),
             "n" => self.start_naming_video(window, cx),
+            "o" => self.pick_video(window, cx),
             // Swallow everything else (r, c, …) until a choice is made.
             _ => {}
         }
         cx.stop_propagation();
+    }
+
+    /// Asks for an existing video's folder and switches to it, so Record adds segments to it.
+    fn pick_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.startup_choice = StartupChoice::Done;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open video".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let picked = paths.await;
+            let _ = this.update(cx, |this, cx| {
+                match picked {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(dir) = paths.into_iter().next() {
+                            this.engine.send(EngineCommand::OpenVideo { dir });
+                        }
+                    }
+                    // Cancelled.
+                    Ok(Ok(None)) | Err(_) => {}
+                    Ok(Err(e)) => {
+                        this.push_notice(Notice {
+                            severity: Severity::Error,
+                            input: None,
+                            message: format!("Cannot show the folder picker: {e}"),
+                            detail: None,
+                        });
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// The open video's folder in the system file manager; before any video, the output folder.
@@ -679,6 +718,9 @@ impl StudioView {
         let new_video: OnClick = Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.start_naming_video(window, cx);
         }));
+        let open_video: OnClick = Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.pick_video(window, cx);
+        }));
         let video_title = match &snap.session {
             Some(session) => session.name.clone(),
             None => "New video on Record".to_string(),
@@ -801,12 +843,19 @@ impl StudioView {
                     )
                     .child(button(
                         "open-video-folder",
-                        "Open folder",
+                        "Show folder",
                         Some("Ctrl+O"),
                         ButtonStyle::Secondary,
                         Some(Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.open_video_folder(cx)
                         }))),
+                    ))
+                    .child(button(
+                        "open-video",
+                        "Open video…",
+                        None,
+                        ButtonStyle::Secondary,
+                        idle.then_some(open_video),
                     ))
                     .child(button(
                         "new-video",
@@ -2097,6 +2146,8 @@ impl StudioView {
         );
         let open: OnClick =
             Box::new(cx.listener(|this, _: &ClickEvent, _, cx| this.open_video_folder(cx)));
+        let other: OnClick =
+            Box::new(cx.listener(|this, _: &ClickEvent, window, cx| this.pick_video(window, cx)));
         Some(Self::video_dialog(
             div()
                 .child(
@@ -2133,7 +2184,7 @@ impl StudioView {
                         .justify_between()
                         .child(button(
                             "startup-open-folder",
-                            "Open folder",
+                            "Show folder",
                             Some("Ctrl+O"),
                             ButtonStyle::Secondary,
                             Some(open),
@@ -2143,6 +2194,13 @@ impl StudioView {
                                 .flex()
                                 .items_center()
                                 .gap_2()
+                                .child(button(
+                                    "startup-open-video",
+                                    "Open video…",
+                                    Some("O"),
+                                    ButtonStyle::Secondary,
+                                    Some(other),
+                                ))
                                 .child(button(
                                     "startup-new-video",
                                     "New video…",
